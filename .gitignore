@@ -1,0 +1,34 @@
+# Runtime output of SophosFleetExec.ps1: real firewall output, IPs, hostnames, user names
+logs/
+*.log
+
+# Files downloaded by the fleet command (firewall data)
+transfer/
+
+# Runtime data (normally in %LOCALAPPDATA%\SophosSshManager; ignored in case -DataPath points here)
+firewalls.json
+known_hosts
+known_hosts.scan
+key/
+askpass.cmd
+*.dpapi
+
+# Keys and secrets of any kind
+id_*
+*.pem
+*.key
+*.ppk
+*.pfx
+*.p12
+.env
+.env.*
+
+# Local tool settings
+.claude/settings.local.json
+.vscode/
+.idea/
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store
