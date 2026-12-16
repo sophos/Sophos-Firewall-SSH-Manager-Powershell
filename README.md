@@ -1,5 +1,3 @@
-<img width="4032" height="2050" alt="image" src="https://github.com/user-attachments/assets/237a268f-a6f2-41dd-b088-731b00ba1846" /># SSH Manager for Sophos Firewall
-
 Monitor-only PowerShell dashboard for Sophos Firewalls. One live row per firewall: reachability (DNS, TCP/22), SSH state (pinned host key, key login, Advanced Shell) and `uptime`. Problems sort to the top with their likely cause.
 
 The dashboard never changes a firewall. A full check is: key login as `admin`, *Device Management > Advanced Shell*, `uptime`, exit. Only the optional [fleet command add-on](README-FleetExec.md) sends commands or downloads log files from `/log`.
