@@ -1,4 +1,4 @@
-# SSH Manager for Sophos Firewall
+<img width="4032" height="2050" alt="image" src="https://github.com/user-attachments/assets/237a268f-a6f2-41dd-b088-731b00ba1846" /># SSH Manager for Sophos Firewall
 
 Monitor-only PowerShell dashboard for Sophos Firewalls. One live row per firewall: reachability (DNS, TCP/22), SSH state (pinned host key, key login, Advanced Shell) and `uptime`. Problems sort to the top with their likely cause.
 
@@ -108,6 +108,12 @@ The private key is encrypted and its passphrase is sealed with Windows DPAPI for
 
 ## License and disclaimer
 
-[MIT](LICENSE). Provided as is, without warranty. Use on production firewalls at your own risk.
+[MIT](LICENSE). Provided "as is", without warranty. Use on production firewalls at your own risk.
 
-Personal side project, built and maintained in my own time. I work for Sophos, but this is not a Sophos product: Sophos does not develop, review, endorse or support it. Views and code here are my own. Do not contact Sophos Support about this tool; open a GitHub issue instead. "Sophos" and "Sophos Firewall" are trademarks of Sophos Ltd., used only to describe compatibility.
+Copyright 2026 Sophos Ltd. Developed by LucarToni.
+
+## Support and Contribution
+This project is an open-source tool developed by an engineer within Sophos (LucarToni), who also maintains the project.
+The tool is provided to help the Sophos Firewall community and is not part of an officially supported Sophos product.
+For questions, issues, feature requests, or contributions, please open a GitHub issue. Do not contact Sophos Support regarding this tool.
+"Sophos" and "Sophos Firewall" are trademarks of Sophos Ltd. and are used solely to describe compatibility.
