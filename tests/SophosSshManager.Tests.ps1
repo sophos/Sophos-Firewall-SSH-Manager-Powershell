@@ -225,3 +225,80 @@ Describe 'Get-LastLine' {
         Get-LastLine $t | Should -BeExactly ''
     }
 }
+
+Describe 'Get-DashboardColumns' {
+    BeforeAll {
+        function New-Fw { param([int]$NameLen, [int]$HostLen) [pscustomobject]@{ Name = 'n' * $NameLen; Host = 'h' * $HostLen; Port = 22 } }
+    }
+
+    It 'window <w>, name <n>, host <h>: NAME <name>, HOST:PORT <addr>' -ForEach @(
+        # Room for everything: always 30, also with short entries.
+        @{ w = 159; n = 8; h = 12; name = 30; addr = 30 }
+        @{ w = 159; n = 40; h = 60; name = 30; addr = 30 }
+        @{ w = 132; n = 29; h = 29; name = 30; addr = 30 }
+        # 120-column window: unused width goes to DETAIL first, then HOST:PORT is cut before NAME.
+        @{ w = 119; n = 28; h = 12; name = 29; addr = 18 }
+        @{ w = 119; n = 8; h = 28; name = 18; addr = 29 }
+        @{ w = 119; n = 28; h = 28; name = 29; addr = 18 }
+        @{ w = 79; n = 28; h = 28; name = 18; addr = 18 }
+    ) {
+        $cw = Get-DashboardColumns $w @(New-Fw $n $h)
+        $cw.NAME | Should -Be $name
+        $cw['HOST:PORT'] | Should -Be $addr
+    }
+
+    It 'leaves room for DETAIL from 108 columns on, with long entries' {
+        foreach ($w in 108..200) { $w - 1 - ((Get-DashboardColumns $w @(New-Fw 40 60)).Values | Measure-Object -Sum).Sum | Should -BeGreaterOrEqual 20 -Because "width $w" }
+    }
+    It 'works without firewalls' { (Get-DashboardColumns 119 @()).NAME | Should -BeGreaterOrEqual 18 }
+    It 'widens # with the row count' { (Get-DashboardColumns 200 @(1..100 | ForEach-Object { New-Fw 5 5 }))['#'] | Should -Be 4 }
+}
+
+# Check times follow Get-SteadySeconds, so a wall clock step cannot hold or rush a check.
+Describe 'Steady clock' {
+    BeforeAll {
+        $Script:Clock = 5000.0
+        Mock Get-SteadySeconds { $Script:Clock }
+        Mock Start-Check { $Row.Job = @{ Mode = $Mode; Handle = @{ IsCompleted = $false }; Flag = @{ Started = $false } } }
+    }
+    BeforeEach {
+        $Script:Clock = 5000.0
+        $row = New-RowState ([pscustomobject]@{ Id = 'a'; Name = 'fw01'; Host = '10.0.0.1'; Port = 22 })
+        $Script:State = @{ a = $row }
+    }
+
+    It 'makes a new firewall due at once' {
+        [void](Update-Checks)
+        $row.Job.Mode | Should -BeExactly 'full'
+    }
+    It 'starts a check when the steady clock reaches its time, not before' {
+        $row.NextSsh = 5100.0; $row.NextProbe = 5060.0
+        $Script:Clock = 5059.0; [void](Update-Checks); $row.Job | Should -BeNullOrEmpty
+        $Script:Clock = 5060.0; [void](Update-Checks); $row.Job.Mode | Should -BeExactly 'probe'
+    }
+    It 'shows <want> after <s> s' -ForEach @(
+        @{ s = 0; want = '0s ago' }
+        @{ s = 119; want = '119s ago' }
+        @{ s = 600; want = '10m ago' }
+        @{ s = 7200; want = '2h ago' }
+    ) {
+        $Script:Clock = 5000.0 + $s
+        Format-Age 5000.0 | Should -BeExactly $want
+    }
+    It 'shows never without a time' { Format-Age $null | Should -BeExactly 'never' }
+    It 'waits for a missing HA peer, then warns' {
+        $new = { @{ Ssh = 'Shell OK'; HaState = 'Standalone'; HaRole = $null; Status = 'OK'; Reason = '' } }
+        $res = & $new; Update-StandaloneWindow $row $res 5000.0 | Should -Be $HaRescanSeconds
+        $res.Status | Should -BeExactly 'OK'
+        $res = & $new; Update-StandaloneWindow $row $res (5000.0 + $HaGiveUpSeconds) | Should -Be $SshIntervalSeconds
+        $res.Status | Should -BeExactly 'WARN'
+    }
+}
+
+Describe 'Get-SteadySeconds' {
+    It 'counts seconds' {
+        $a = Get-SteadySeconds; Start-Sleep -Milliseconds 300
+        (Get-SteadySeconds) - $a | Should -BeGreaterThan 0.25
+        (Get-SteadySeconds) - $a | Should -BeLessThan 10
+    }
+}

@@ -292,8 +292,59 @@ Describe 'Read-Job' {
         @{ field = 'Created'; value = $null; shown = 'null' }
         @{ field = 'CreatedBy'; value = @('a'); shown = '["a"]' }
         @{ field = 'Updated'; value = $false; shown = 'false' }
+        # Content checks: each of these has the right type.
+        @{ field = 'Id'; value = '11111111-2222-3333-4444-555555555555'; shown = 'another Id than the file name' }
+        @{ field = 'Mode'; value = 'bash'; shown = '"bash"' }
+        @{ field = 'Mode'; value = 'Shell'; shown = '"Shell" (wrong case)' }
+        @{ field = 'Command'; value = ''; shown = 'empty' }
+        @{ field = 'Command'; value = "iptables $([char]0x2013)F"; shown = 'text with an en dash' }
+        @{ field = 'Command'; value = "uptime`nreboot"; shown = 'two lines' }
+        @{ field = 'FirewallIds'; value = @(); shown = 'an empty list' }
+        @{ field = 'FirewallIds'; value = @('fw01'); shown = '["fw01"] (no GUID)' }
+        @{ field = 'Status'; value = 'Ready'; shown = '"Ready"' }
+        @{ field = 'Status'; value = 'pending'; shown = '"pending" (wrong case)' }
     ) {
         Read-Job (& $Script:NewJobFile @{ $field = $value }) | Should -BeNullOrEmpty
+    }
+}
+
+# The line runs on the firewall's shell; Git for Windows brings a sh to run it here.
+Describe 'Get-StageLine' {
+    BeforeDiscovery {
+        $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $sh = if ($git) { @('..\bin\sh.exe', '..\..\bin\sh.exe') | ForEach-Object { Join-Path (Split-Path $git.Source) $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
+    }
+    BeforeAll {
+        $src = Join-Path $TestDrive 'a.log'
+        [IO.File]::WriteAllText($src, 'x' * 600)
+        $stage = 'ssm-test-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+        function Invoke-StageLine { param([string]$Sh, [string]$Prefix, [string]$Path, [long]$Max)
+            $file = Join-Path $TestDrive 'stage.sh'
+            [IO.File]::WriteAllText($file, $Prefix + (Get-StageLine $Path.Replace('\', '/') $stage $Max 't') + "`nrm -f /tmp/$stage`n")
+            (@(& $Sh $file) -join "`n").Trim()
+        }
+    }
+
+    It 'asks the file system for the size first' { Get-StageLine '/log/a.log' 'st' 10 't' | Should -BeLike '*s=$(stat -L -c %s "$f" 2>/dev/null) && * || s=$(($(wc -c < "$f")));*' }
+    It 'fills in file, stage, limit and token' {
+        $l = Get-StageLine '/log/a.log' 'ssm-xfer-1' 2147483648 'abc'
+        $l | Should -BeLike "f='/log/a.log'; t='/tmp/ssm-xfer-1'; *"
+        $l | Should -BeLike '*-gt 2147483648 ]*'
+        $l | Should -BeLike '*echo "SSM_STAGE_$((1+1))_abc $w"'
+    }
+    It 'prints <want> for <case>' -Skip:(-not $sh) -ForEach @(
+        @{ case = 'a file at the limit'; prefix = ''; max = 600; want = 'ok'; sh = $sh }
+        @{ case = 'a file over the limit'; prefix = ''; max = 599; want = 'toobig'; sh = $sh }
+        # A wrong wc proves that the size came from stat.
+        @{ case = 'a size from stat, wc not asked'; prefix = 'wc() { echo 1; }; '; max = 599; want = 'toobig'; sh = $sh }
+        @{ case = 'no stat'; prefix = 'stat() { return 1; }; '; max = 599; want = 'toobig'; sh = $sh }
+        @{ case = 'stat without a number'; prefix = 'stat() { echo x; }; '; max = 599; want = 'toobig'; sh = $sh }
+        @{ case = 'stat without output'; prefix = 'stat() { :; }; '; max = 599; want = 'toobig'; sh = $sh }
+    ) {
+        Invoke-StageLine $sh $prefix $src $max | Should -BeExactly "SSM_STAGE_2_t $want"
+    }
+    It 'prints missing for a missing file' -Skip:(-not $sh) -ForEach @(@{ sh = $sh }) {
+        Invoke-StageLine $sh '' (Join-Path $TestDrive 'none.log') 600 | Should -BeExactly 'SSM_STAGE_2_t missing'
     }
 }
 

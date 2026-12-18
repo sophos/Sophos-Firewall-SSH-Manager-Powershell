@@ -1,6 +1,6 @@
 # SSH Manager for Sophos Firewall
 
-PowerShell 5.1 tool: `SophosSshManager.ps1` (~1400 lines, the main tool). Optional experimental add-on `SophosFleetExec.ps1` (~830 lines, docs `README-FleetExec.md`; scheduled runs = one-shot Windows Task Scheduler task per job that restarts the add-on minimized with `-RunJob <id>`; never add `-WindowStyle Hidden` or `-ExecutionPolicy` to it (EDR triggers)). User docs: `README.md`, security model and limitations in `SECURITY.md`, test results in `docs/scale.md`. Read them only when user-facing behavior matters.
+PowerShell 5.1 tool: `SophosSshManager.ps1` (~1600 lines, the main tool). Optional experimental add-on `SophosFleetExec.ps1` (~1400 lines, docs `README-FleetExec.md`; scheduled runs = one-shot Windows Task Scheduler task per job that restarts the add-on minimized with `-RunJob <id>`; never add `-WindowStyle Hidden` or `-ExecutionPolicy` to it (EDR triggers)). User docs: `README.md`, security model and limitations in `SECURITY.md`, test results in `docs/scale.md`. Read them only when user-facing behavior matters.
 
 ## Navigating the script (do not read it whole)
 

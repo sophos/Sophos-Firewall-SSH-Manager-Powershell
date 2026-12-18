@@ -64,7 +64,7 @@ if (-not (Test-Path -LiteralPath $managerScript -PathType Leaf)) { throw "Sophos
 . $managerScript -DataPath $DataPath -MaxParallel $MaxParallel -TimeoutSeconds $TimeoutSeconds
 
 # Both scripts ship as one release: the add-on calls the manager's internals, so a half-updated pair must not run.
-$addOnVersion = '1.0.0'
+$addOnVersion = '1.1.0'
 if ($Script:AppVersion -ne $addOnVersion) { throw "SophosSshManager.ps1 is version $Script:AppVersion, this add-on is $addOnVersion. Copy both .ps1 files from the same release. Nothing was sent." }
 $Script:AppName    = 'Fleet Exec for Sophos Firewall'
 $Script:RunLog     = Join-Path $LogPath 'fleet-runs.log'
@@ -288,14 +288,9 @@ $Script:DownloadScript = {
         $inShell = $true
         if ($Live.Stop) { $r.Status = 'NOTRUN'; $r.Reason = 'Not run: stop pressed during login. Nothing copied.'; return $r }
 
-        # Only allow-listed names reach this line. $(( $(wc ...) )) drops busybox's leading blanks.
-        # The copy must leave 512 MB of /tmp free for the firewall's own services; no df number = no check.
-        # /tmp is a tmpfs in RAM (half the memory), so the copy must also leave 20% of MemTotal available;
-        # no MemAvailable = no check. ma/mt: t already holds the target path.
-        # umask 077: cp would create the copy with the source's mode (often 644) until the chmod.
         $Live.State = 'copy'; $Live.Mark = 0; $Live.Tail = "copying $SrcPath to /tmp"
         $staged = $true
-        Send-SshLine $s ('f=''{0}''; t=''/tmp/{1}''; if [ ! -f "$f" ]; then w=missing; else s=$(($(wc -c < "$f"))); a=$(df -Pk /tmp | {{ read -r x; read -r x x x a x; echo "$a"; }}); ma=; mt=0; [ -r /proc/meminfo ] && while read -r k v x; do case $k in MemTotal:) mt=$v;; MemAvailable:) ma=$v;; esac; done < /proc/meminfo; if [ $s -gt {2} ]; then w=toobig; elif [ $((s / 1024 + 524288)) -gt "$a" ] 2>/dev/null; then w=nospace; elif [ $((s / 1024 + mt * 20 / 100)) -gt "$ma" ] 2>/dev/null; then w=nomem; elif (umask 077; cp "$f" "$t") && chmod 640 "$t"; then w=ok; else w=fail; fi; fi; echo "SSM_STAGE_$((1+1))_{3} $w"' -f $SrcPath, $Stage, $MaxBytes, $tok)
+        Send-SshLine $s (Get-StageLine $SrcPath $Stage $MaxBytes $tok)
         $until = [DateTime]::UtcNow.AddSeconds($TransferTimeoutSec)
         $hit = $null
         while (-not $hit -and -not $s.Eof -and -not $Live.Stop -and [DateTime]::UtcNow -lt $until) { $hit = Wait-SshOutput $s ('SSM_STAGE_2_' + $tok + ' (?<w>\w+)') 1000 }
@@ -402,6 +397,8 @@ $Script:CriticalRules = @(
     @{ Modes = 'shell'; Why = 'install / remove packages or firmware'; Rx = '\b(opkg|rpm|dpkg|apt(-get)?|yum|dnf)\b\s+(\S+\s+)*(remove|erase|purge|install|upgrade|-e|-i|-U)\b' }
 )
 
+$Script:CriticalLimit = 'It is a text pattern check, no safety guarantee: commands hidden in a script, a variable or encoded text are not seen.'
+
 function Get-CriticalMatch {
     # Returns one line per matching rule: "<why>  (matched: '<text>')".
     param([string]$Mode, [string]$Command)
@@ -471,6 +468,20 @@ function Initialize-LogDir {
 # --- File transfer helpers ---
 $Script:WinReservedRx = '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\..*)?\z'
 $Script:DownloadDir = '/log'   # the only firewall folder downloads read from
+
+function Get-StageLine {
+    # Advanced Shell line that copies $SrcPath to /tmp/$Stage and prints SSM_STAGE_2_<tok> ok|missing|toobig|nospace|nomem|fail.
+    # Only allow-listed names reach it.
+    # Size from stat, not wc -c: busybox wc reads the whole file (19 s for a 3.7 GB log on SFOS 23). -L: cp follows
+    # a symlink, so the size must be the target's. wc -c only if stat fails or prints no number;
+    # $(( $(wc ...) )) drops busybox's leading blanks.
+    # The copy must leave 512 MB of /tmp free for the firewall's own services; no df number = no check.
+    # /tmp is a tmpfs in RAM (half the memory), so the copy must also leave 20% of MemTotal available;
+    # no MemAvailable = no check. ma/mt: t already holds the target path.
+    # umask 077: cp would create the copy with the source's mode (often 644) until the chmod.
+    param([string]$SrcPath, [string]$Stage, [long]$MaxBytes, [string]$Tok)
+    'f=''{0}''; t=''/tmp/{1}''; if [ ! -f "$f" ]; then w=missing; else s=$(stat -L -c %s "$f" 2>/dev/null) && [ "$s" -ge 0 ] 2>/dev/null || s=$(($(wc -c < "$f"))); a=$(df -Pk /tmp | {{ read -r x; read -r x x x a x; echo "$a"; }}); ma=; mt=0; [ -r /proc/meminfo ] && while read -r k v x; do case $k in MemTotal:) mt=$v;; MemAvailable:) ma=$v;; esac; done < /proc/meminfo; if [ $s -gt {2} ]; then w=toobig; elif [ $((s / 1024 + 524288)) -gt "$a" ] 2>/dev/null; then w=nospace; elif [ $((s / 1024 + mt * 20 / 100)) -gt "$ma" ] 2>/dev/null; then w=nomem; elif (umask 077; cp "$f" "$t") && chmod 640 "$t"; then w=ok; else w=fail; fi; fi; echo "SSM_STAGE_$((1+1))_{3} $w"' -f $SrcPath, $Stage, $MaxBytes, $Tok
+}
 
 function Test-TransferName {
     # A plain file name in $Script:DownloadDir. The allow-list keeps out paths, wildcards, shell characters
@@ -655,7 +666,7 @@ function Show-DryRun {
     else { Write-Host '  When     : now' }
     Write-Host "  Auto-yes : $(if ($AnswerYes) { 'ON - y/n questions answered yes, max 3 per firewall' } else { 'off - questions are not answered' })" -ForegroundColor $(if ($AnswerYes) { 'Red' } else { 'Gray' })
     if ($Critical.Count) { Write-Host "  Critical : YES - see warning below, a real run needs CONFIRM $($Targets.Count)" -ForegroundColor Red }
-    else { Write-Host '  Critical : no match (pattern check only - not a safety guarantee)' }
+    else { Write-Host "  Critical : no match. $Script:CriticalLimit" }
     Write-Lines Gray "Timeout  : ${CommandTimeoutSeconds}s per firewall, max $MaxParallel parallel", "Logs     : $LogPath", ''
     Write-Host "  Targets ($($Targets.Count)):" -ForegroundColor White
     $i = 0
@@ -922,7 +933,7 @@ function Get-ShellCommand { param([string]$Command)
     # escaped one ("find ... -exec ... \;" needs it).
     ($Command.Trim() -replace '(?<!\\)(;\s*)+$', '').TrimEnd()
 }
-$Script:WorkerFunctions += 'Get-ShellCommand'
+$Script:WorkerFunctions += 'Get-ShellCommand', 'Get-StageLine'
 
 function Get-ShellEndProblem {
     # Why the end marker appended to this Advanced Shell command would never run, or $null. Without the marker
@@ -1015,7 +1026,7 @@ function Read-Job { param([string]$Path)
     # Exact types: [bool]"false" is $true, so a string AnswerYes would turn auto-yes on.
     # A list may be a bare string (one element); $null or a non-string element is refused.
     $strList = { param($v) -not @($v | Where-Object { $_ -isnot [string] }).Count }
-    $ok = ($j.AnswerYes -is [bool]) -and ($j.TaskGone -is [bool]) -and (& $strList $j.Critical) -and (& $strList $j.TargetNames) -and
+    $ok = $ok -and ($j.AnswerYes -is [bool]) -and ($j.TaskGone -is [bool]) -and (& $strList $j.Critical) -and (& $strList $j.TargetNames) -and
         -not @($j.Result, $j.Created, $j.CreatedBy, $j.Updated | Where-Object { $_ -isnot [string] }).Count
     if (-not $ok) { return $null }
     try { [void](Get-JobUtc $j) } catch { return $null }
@@ -1315,6 +1326,7 @@ function Invoke-Main {
             else { Write-Host "  About to run on $($targets.Count) firewall(s):  $label > $cmd" -ForegroundColor Yellow }
             if ($yes) { Write-Host "  AUTO-YES ON: y/n questions are answered yes on all $($targets.Count) firewall(s)." -ForegroundColor Red }
             if ($crit.Count) { Write-Host '  CRITICAL command detected - a second confirmation follows.' -ForegroundColor Red }
+            else { Write-Host "  No critical rule matched. $Script:CriticalLimit" -ForegroundColor DarkGray }
             $verb = if ($when) { 'schedule it' } else { 'execute' }
             $ans = Read-Fresh "  Type RUN to $verb, DRY for a dry run without executing (anything else = cancel)"
             while ($ans -ceq 'DRY') {

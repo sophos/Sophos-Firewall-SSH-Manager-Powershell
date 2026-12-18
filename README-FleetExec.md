@@ -186,7 +186,7 @@ Rules (case-insensitive, anywhere in the line, so `date; reboot` is caught):
 - **Both modes:** reboot, shutdown, power off (`reboot`, `halt`, `system reboot`, `restart`, ...).
 - **Advanced Shell only:** runlevel and `systemctl` state changes, SysRq, stopping or restarting services, `opcode`, `kill`/`killall`/`pkill`, deleting files, disk and filesystem writes, writes to `/dev`, `/etc` or `/boot`, moving or truncating system files, recursive `chmod`/`chown`, fork bombs, packet filter changes (not `iptables -L`), interface down and route or address changes, account and password changes, crontab changes (not `crontab -l`), package installs and removals.
 
-False positives (e.g. `cat reboot.log`) only cost the extra confirmation. A disguised command is not detected: this is not a security boundary. Rules: `$Script:CriticalRules` in `SophosFleetExec.ps1`.
+False positives (e.g. `cat reboot.log`) only cost the extra confirmation. A disguised command is not detected, for example one hidden in a script, in a variable or in encoded text (`echo ... | base64 -d | sh`): this is not a security boundary. The prompt before `RUN` says so when no rule matched. Rules: `$Script:CriticalRules` in `SophosFleetExec.ps1`.
 
 ## Confirmation prompts
 

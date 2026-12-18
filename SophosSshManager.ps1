@@ -38,7 +38,7 @@ $DataPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSP
 
 # --- Constants and paths ---
 $Script:AppName    = 'SSH Manager for Sophos Firewall'
-$Script:AppVersion = '1.0.0'
+$Script:AppVersion = '1.1.0'
 
 # Absolute paths only: never resolve ssh via PATH (prevents binary planting / Git ssh mix-ups).
 $Script:OpenSshDir = Join-Path $env:SystemRoot 'System32\OpenSSH'
@@ -206,6 +206,13 @@ function Write-Title { param([string]$Text)
 function Wait-Enter { param([string]$Text = 'Press Enter to continue') [void](Read-Host "  $Text") }
 
 function Get-ConsoleWidth { try { [Math]::Max(60, [Console]::WindowWidth - 1) } catch { 120 } }
+
+function Get-SteadySeconds {
+    # Check times and ages must not follow the wall clock: a time sync, a restored VM snapshot or the end of
+    # daylight saving time would hold every check or show wrong ages. The performance counter keeps counting
+    # while the PC sleeps. Not [Environment]::TickCount: negative after 24.9 days of uptime.
+    [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency
+}
 
 function Format-HostPort { param($Fw)
     # IPv6 in brackets, same syntax Split-HostPort accepts: "fe80::1:2222" would be ambiguous.
@@ -574,17 +581,17 @@ function Update-StandaloneWindow {
     # HA cluster running Standalone (peer missing): rescan every HaRescanSeconds and give it
     # HaGiveUpSeconds to re-form; then flag WARN and fall back to the normal interval.
     # Returns the seconds until the next full check. Mutates $Row (window) and $Res (status/reason).
-    param($Row, [hashtable]$Res, [datetime]$Now)
+    param($Row, [hashtable]$Res, [double]$Now)
     $loggedIn = @('Shell OK', 'Login OK') -contains $Res.Ssh
     if (-not ($loggedIn -and ($Res.HaState -eq 'Standalone' -or $Res.HaRole -eq 'Standalone'))) {
-        if ($loggedIn -and $Row.StandaloneSince) {
-            Add-DashboardEvent "$($Row.Fw.Name): OK - HA peer back after $([int]($Now - $Row.StandaloneSince).TotalMinutes)m (cluster re-formed)."
+        if ($loggedIn -and $null -ne $Row.StandaloneSince) {
+            Add-DashboardEvent "$($Row.Fw.Name): OK - HA peer back after $([int](($Now - $Row.StandaloneSince) / 60))m (cluster re-formed)."
             $Row.StandaloneSince = $null
         }
         return $SshIntervalSeconds
     }
-    if (-not $Row.StandaloneSince) { $Row.StandaloneSince = $Now }
-    $age = ($Now - $Row.StandaloneSince).TotalSeconds
+    if ($null -eq $Row.StandaloneSince) { $Row.StandaloneSince = $Now }
+    $age = $Now - $Row.StandaloneSince
     $ageM = [int][Math]::Floor($age / 60); $limM = [int]($HaGiveUpSeconds / 60)
     if ($age -lt $HaGiveUpSeconds) {
         $note = "HA peer missing - waiting up to ${limM}m for it to rejoin (${ageM}m so far)"
@@ -1010,9 +1017,11 @@ function Get-CheckParams { param($Fw, [string]$Mode)
 function Invoke-Check { param($Fw, [string]$Mode) $p = Get-CheckParams $Fw $Mode; & $Script:CheckScript @p }
 
 function New-RowState { param($Fw)
+    # Next*, Last* and StandaloneSince are Get-SteadySeconds values.
+    $now = Get-SteadySeconds
     @{ Fw = $Fw; Status = 'PENDING'; Ssh = '...'; Reason = 'Waiting for first check'; Uptime = ''; LatencyMs = $null; Firmware = $null; Model = $null
         HaState = $null; StandaloneSince = $null; LastSsh = $null; LastCheck = $null; LastOk = $null
-        NextProbe = [DateTime]::Now; NextSsh = [DateTime]::Now; NetDown = $false; Job = $null; Index = 0 }
+        NextProbe = $now; NextSsh = $now; NetDown = $false; Job = $null; Index = 0 }
 }
 
 function Sync-State {
@@ -1029,7 +1038,7 @@ function Start-Check { param($Row, [string]$Mode)
 
 function Update-Checks {
     # Collects finished checks, starts due ones. Returns $true when a row changed.
-    $now = [DateTime]::Now
+    $now = Get-SteadySeconds
     $changed = $false
     # At most 2x MaxParallel in flight: the pool runs MaxParallel at once anyway (the rest keeps it fed),
     # and queuing every due firewall in one pass froze the screen for ~1 s at 200 firewalls.
@@ -1040,7 +1049,7 @@ function Update-Checks {
             $row.Job = $null; $changed = $true
             $res = Receive-Worker $job $Script:CheckCrash
             $row.LastCheck = $now
-            $row.NextProbe = $now.AddSeconds($ProbeIntervalSeconds)
+            $row.NextProbe = $now + $ProbeIntervalSeconds
             if ($job.Mode -eq 'probe') {
                 if ($res.Status -ne 'UP') { $row.NetDown = $true; $row.Status = 'FAIL'; $row.Ssh = '-'; $row.Reason = $res.Reason; $row.LatencyMs = $null }
                 else {
@@ -1053,7 +1062,7 @@ function Update-Checks {
                 if ($res.Firmware) { $row.Firmware = $res.Firmware; $row.Model = $res.Model }
                 Resolve-CheckResult $res $row.Fw
                 $row.HaState = $res.HaState
-                $row.NextSsh = $now.AddSeconds((Update-StandaloneWindow $row $res $now))
+                $row.NextSsh = $now + (Update-StandaloneWindow $row $res $now)
                 $row.Status = $res.Status; $row.Ssh = $res.Ssh; $row.Reason = $res.Reason; $row.LatencyMs = $res.LatencyMs
                 if ($res.Uptime) { $row.Uptime = $res.Uptime }
                 $row.LastSsh = $now; $row.NetDown = ($res.Status -eq 'FAIL' -and $res.Ssh -eq '-')
@@ -1104,7 +1113,7 @@ function Format-Interval { param([int]$Seconds)
 
 function Format-Age { param($When)
     if ($null -eq $When) { return 'never' }
-    $s = [int]([DateTime]::Now - $When).TotalSeconds
+    $s = [int]((Get-SteadySeconds) - $When)
     if ($s -lt 120) { "${s}s ago" } elseif ($s -lt 7200) { "$([int]($s / 60))m ago" } else { "$([int]($s / 3600))h ago" }
 }
 
@@ -1114,6 +1123,28 @@ function Fit { param([string]$Text, [int]$Width)
     $Text.PadRight($Width)
 }
 
+function Get-DashboardColumns {
+    # NAME and HOST:PORT get 30 each, enough for most FQDNs. With both at 30, a 120-column window has no room
+    # for DETAIL and the rows would wrap: there, first give back what no entry uses, then cut HOST:PORT before NAME.
+    param([int]$Width, [object[]]$Firewalls)
+    # '#' grows with the row count: a 3-digit number in a width of 3 runs into STATE ("200OK").
+    $cw = [ordered]@{ '#' = [Math]::Max(3, ([string]$Firewalls.Count).Length + 1); STATE = 8; NAME = 30; 'HOST:PORT' = 30; SSH = 9; HA = 15; LAT = 7; CHECKED = 9 }
+    $used = @{ NAME = 0; 'HOST:PORT' = 0 }
+    foreach ($fw in $Firewalls) {
+        $used.NAME = [Math]::Max($used.NAME, ([string]$fw.Name).Length + 1)
+        $used['HOST:PORT'] = [Math]::Max($used['HOST:PORT'], (Format-HostPort $fw).Length + 1)
+    }
+    $short = $Script:MinDetailWidth + 1 + ($cw.Values | Measure-Object -Sum).Sum - $Width
+    foreach ($floor in @(@{ NAME = [Math]::Max(18, $used.NAME); 'HOST:PORT' = [Math]::Max(18, $used['HOST:PORT']) }, @{ NAME = 18; 'HOST:PORT' = 18 })) {
+        foreach ($k in 'HOST:PORT', 'NAME') {
+            $cut = [Math]::Max(0, [Math]::Min($short, $cw[$k] - $floor[$k]))
+            $cw[$k] -= $cut; $short -= $cut
+        }
+    }
+    $cw
+}
+
+$Script:MinDetailWidth = 20
 $Script:LastLines = 0
 $Script:LastWidth = 0
 $Script:Page = 0
@@ -1136,12 +1167,11 @@ function Show-Dashboard {
     & $add " Key: $($Script:KeyInfo.Label) $($Script:KeyInfo.Fingerprint)   Checks: TCP every $(Format-Interval $ProbeIntervalSeconds), SSH login every $(Format-Interval $SshIntervalSeconds)   OpenSSH $Script:SshVersion" 'DarkGray'
     & $add ('-' * $w) 'DarkGray'
 
-    # '#' grows with the row count: a 3-digit number in a width of 3 runs into STATE ("200OK").
-    $cw = [ordered]@{ '#' = [Math]::Max(3, ([string]$rows.Count).Length + 1); STATE = 8; NAME = 18; 'HOST:PORT' = 26; SSH = 9; HA = 15; LAT = 7; CHECKED = 9 }
+    $cw = Get-DashboardColumns $w @($rows | ForEach-Object { $_.Fw })
     $detailW = [Math]::Max(10, $w - 1 - ($cw.Values | Measure-Object -Sum).Sum)
     & $add (' ' + (($cw.Keys | ForEach-Object { Fit $_ $cw[$_] }) -join '') + 'DETAIL / UPTIME') 'White'
 
-    $flash = if ($Script:Flash -and [DateTime]::Now -lt $Script:Flash.Until) { $Script:Flash.Text }
+    $flash = if ($Script:Flash -and (Get-SteadySeconds) -lt $Script:Flash.Until) { $Script:Flash.Text }
     $maxRows = [Math]::Max(1, $hgt - 7 - $Script:Notices.Count - $Script:Events.Count - [int][bool]$flash)
     # Numbers run over all pages, so [D] and [T] can pick a firewall that is not on the current page.
     for ($i = 0; $i -lt $rows.Count; $i++) { $rows[$i].Index = $i + 1 }
@@ -1160,7 +1190,7 @@ function Show-Dashboard {
             @((Fit $r.Status $cw.STATE), $color),
             @(((Fit $r.Fw.Name $cw.NAME) + (Fit (Format-HostPort $r.Fw) $cw['HOST:PORT'])), 'Gray'),
             @((Fit $r.Ssh $cw.SSH), $color),
-            @((Fit (Format-Ha $r.Fw $r.HaState) $cw.HA), $(if ($r.StandaloneSince) { 'Yellow' } else { 'Cyan' })),
+            @((Fit (Format-Ha $r.Fw $r.HaState) $cw.HA), $(if ($null -ne $r.StandaloneSince) { 'Yellow' } else { 'Cyan' })),
             @(((Fit $lat $cw.LAT) + (Fit (Format-Age $r.LastCheck) $cw.CHECKED)), 'Gray'),
             @((Fit $detail $detailW), $(if ($r.Status -eq 'OK') { 'Gray' } else { $color }))
         ))
@@ -1370,7 +1400,7 @@ function Approve-HostKeyInteractive {
     Write-Host '  Presented now:' -ForegroundColor White
     Write-HostKeys $keys $pinnedFps
     $new = @($keys | Where-Object { $pinnedFps -notcontains $_.Fingerprint })
-    if ($new.Count -eq 0) { Write-Host "`n  The presented key is already trusted. Nothing to do." -ForegroundColor Green; $row.NextSsh = [DateTime]::Now; Wait-Enter; return }
+    if ($new.Count -eq 0) { Write-Host "`n  The presented key is already trusted. Nothing to do." -ForegroundColor Green; $row.NextSsh = Get-SteadySeconds; Wait-Enter; return }
 
     Write-Host ''
     $haPair = Test-HaPair $fw
@@ -1402,7 +1432,7 @@ function Approve-HostKeyInteractive {
         $fw.HostKeys = New-PinnedKeyRecords $keys 'replaced'
     }
     Save-FirewallObject $fw
-    $row.NextSsh = [DateTime]::Now; $row.NetDown = $false
+    $row.NextSsh = Get-SteadySeconds; $row.NetDown = $false
     Write-Host "  Pinned. '$($fw.Name)' now trusts $(@($fw.HostKeys).Count) host key(s). Rechecking." -ForegroundColor Green
     Wait-Enter
 }
@@ -1544,9 +1574,9 @@ try {
     [Console]::TreatControlCAsInput = $true
     [Console]::CursorVisible = $false
     Clear-Host
-    $lastDraw = [DateTime]::MinValue
+    $lastDraw = [double]::NegativeInfinity
     while ($true) {
-        if ((Update-Checks) -or ([DateTime]::Now - $lastDraw).TotalMilliseconds -ge 1000) { Show-Dashboard; $lastDraw = [DateTime]::Now }
+        if ((Update-Checks) -or (Get-SteadySeconds) - $lastDraw -ge 1) { Show-Dashboard; $lastDraw = Get-SteadySeconds }
         while ([Console]::KeyAvailable) {
             $k = [Console]::ReadKey($true)
             if ($k.Key -eq 'C' -and ($k.Modifiers -band [ConsoleModifiers]::Control)) { return }
@@ -1562,11 +1592,11 @@ try {
                 { $_ -in 'PageUp', 'LeftArrow' } { $Script:Page = [Math]::Max($Script:Page - 1, 0) }
                 'Home' { $Script:Page = 0 }
                 'R' {
-                    foreach ($r in $Script:State.Values) { $r.NextSsh = [DateTime]::Now; $r.NetDown = $false }
-                    $Script:Flash = @{ Text = "Recheck started for $($Script:State.Count) firewall(s)."; Until = [DateTime]::Now.AddSeconds(5) }
+                    foreach ($r in $Script:State.Values) { $r.NextSsh = Get-SteadySeconds; $r.NetDown = $false }
+                    $Script:Flash = @{ Text = "Recheck started for $($Script:State.Count) firewall(s)."; Until = (Get-SteadySeconds) + 5 }
                 }
             }
-            $lastDraw = [DateTime]::MinValue
+            $lastDraw = [double]::NegativeInfinity
         }
         Start-Sleep -Milliseconds 100
     }
