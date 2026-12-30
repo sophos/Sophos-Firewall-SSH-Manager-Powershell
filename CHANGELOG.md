@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Changed
+
+- README: note that macOS and Linux are supported by the [Python edition](https://github.com/sophos/Sophos-Firewall-SSH-Manager-Python).
+
 ## [1.1.0] - 2026-12-18
 
 ### Changed

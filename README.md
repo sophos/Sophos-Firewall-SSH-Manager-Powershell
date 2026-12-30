@@ -9,6 +9,8 @@ The dashboard never changes a firewall. A full check is: key login as `admin`, *
 
 Tested with SFOS 23.0 (standalone virtual appliance and XGS HA cluster), Windows 11, OpenSSH 9.5p2, and up to 300 firewalls ([scale test](docs/scale.md)).
 
+> **macOS and Linux:** this PowerShell edition runs on Windows only. For macOS and Linux, use the Python edition: [Sophos Firewall SSH Manager (Python)](https://github.com/sophos/Sophos-Firewall-SSH-Manager-Python).
+
 ## Installation
 
 Clone the repository or extract the ZIP from the latest release into a fixed folder only you can write (e.g. `%USERPROFILE%\Tools\SophosSshManager`). Not directly under `C:\` (such as `C:\Tools`): those folders inherit write access for all users, and the tool warns about it. Keep `SophosSshManager.ps1` and `SophosFleetExec.ps1` together. [Unblock](https://learn.microsoft.com/powershell/module/microsoft.powershell.utility/unblock-file) the downloaded scripts once, or the `RemoteSigned` policy refuses to run them:
